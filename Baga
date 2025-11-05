@@ -1,0 +1,182 @@
+import streamlit as st
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+import time
+
+def fetch_currency_data():
+    """Получает курсы валют с сайта ЦБ РФ"""
+    try:
+        url = "https://cbr.ru/currency_base/daily/"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        }
+        
+        response = requests.get(url, headers=headers, timeout=10)
+        response.raise_for_status()
+        
+        soup = BeautifulSoup(response.content, 'html.parser')
+        table = soup.find('table', {'class': 'data'})
+        
+        if not table:
+            st.error("Не удалось найти таблицу с курсами валют")
+            return {}
+        
+        currencies = {}
+        rows = table.find_all('tr')[1:]  # Пропускаем заголовок
+        
+        for row in rows:
+            cols = row.find_all('td')
+            if len(cols) >= 5:
+                try:
+                    code = cols[1].text.strip()
+                    name = cols[3].text.strip()
+                    quantity = int(cols[2].text.strip())
+                    rate = float(cols[4].text.strip().replace(',', '.'))
+                    
+                    # Курс за 1 единицу валюты
+                    rate_per_unit = rate / quantity
+                    
+                    currencies[code] = {
+                        'name': name,
+                        'rate': rate_per_unit,
+                        'quantity': quantity,
+                        'original_rate': rate
+                    }
+                    
+                except (ValueError, IndexError) as e:
+                    continue
+        
+        # Добавляем российский рубль
+        currencies['RUB'] = {
+            'name': 'Российский рубль',
+            'rate': 1.0,
+            'quantity': 1,
+            'original_rate': 1.0
+        }
+        
+        return currencies
+        
+    except Exception as e:
+        st.error(f"Ошибка при загрузке данных: {e}")
+        return {}
+
+def convert_currency(amount, from_curr, to_curr, currencies):
+    """Конвертирует валюту"""
+    try:
+        if from_curr not in currencies or to_curr not in currencies:
+            return None, "Валюта не найдена"
+        
+        from_rate = currencies[from_curr]['rate']
+        to_rate = currencies[to_curr]['rate']
+        
+        # Конвертация через RUB
+        amount_in_rub = amount * from_rate
+        result = amount_in_rub / to_rate
+        
+        return result, None
+    except Exception as e:
+        return None, f"Ошибка конвертации: {e}"
+
+def main():
+    st.set_page_config(
+        page_title="Конвертер валют ЦБ РФ",
+        page_icon="💱",
+        layout="wide"
+    )
+    
+    st.title("💱 Конвертер валют ЦБ РФ")
+    st.markdown("Актуальные курсы валют с официального сайта Центрального Банка Российской Федерации")
+    
+    # Загружаем данные о валютах
+    with st.spinner("Загрузка курсов валют..."):
+        currencies = fetch_currency_data()
+    
+    if not currencies:
+        st.error("Не удалось загрузить данные о валютах. Проверьте подключение к интернету.")
+        return
+    
+    # Создаем список валют для выбора
+    currency_options = list(currencies.keys())
+    currency_display = {code: f"{code} - {info['name']}" for code, info in currencies.items()}
+    
+    # Интерфейс
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        st.subheader("Параметры конвертации")
+        
+        from_currency = st.selectbox(
+            "Из валюты:",
+            options=currency_options,
+            index=currency_options.index('RUB') if 'RUB' in currency_options else 0,
+            format_func=lambda x: currency_display[x]
+        )
+        
+        to_currency = st.selectbox(
+            "В валюту:",
+            options=currency_options,
+            index=currency_options.index('USD') if 'USD' in currency_options else 1,
+            format_func=lambda x: currency_display[x]
+        )
+        
+        amount = st.number_input(
+            "Сумма для конвертации:",
+            min_value=0.01,
+            value=100.0,
+            step=1.0,
+            format="%.2f"
+        )
+    
+    with col2:
+        st.subheader("Результат")
+        
+        if st.button("Конвертировать", type="primary"):
+            result, error = convert_currency(amount, from_currency, to_currency, currencies)
+            
+            if error:
+                st.error(f"❌ {error}")
+            else:
+                st.success("✅ Конвертация выполнена!")
+                st.info(f"**{amount:.2f} {from_currency} = {result:.4f} {to_currency}**")
+                
+                # Дополнительная информация
+                from_info = currencies[from_currency]
+                to_info = currencies[to_currency]
+                
+                st.caption(f"1 {from_currency} = {from_info['rate']:.4f} RUB")
+                st.caption(f"1 {to_currency} = {to_info['rate']:.4f} RUB")
+    
+    # Таблица курсов
+    st.markdown("---")
+    st.subheader("📊 Актуальные курсы валют")
+    
+    # Создаем таблицу
+    table_data = []
+    for code, info in currencies.items():
+        table_data.append({
+            'Код': code,
+            'Валюта': info['name'],
+            'Курс за 1 ед. (RUB)': f"{info['rate']:.4f}",
+            'Количество': info['quantity'],
+            'Оригинальный курс': f"{info['original_rate']:.4f}"
+        })
+    
+    df = pd.DataFrame(table_data)
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    
+    # Обновление данных
+    if st.button("🔄 Обновить курсы"):
+        with st.spinner("Обновление данных..."):
+            currencies = fetch_currency_data()
+            time.sleep(1)
+        st.success("Данные обновлены!")
+        st.rerun()
+    
+    # Футер
+    st.markdown("---")
+    st.caption("Данные предоставлены Центральным Банком Российской Федерации")
+    st.caption(f"Последнее обновление: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}")
+
+if __name__ == "__main__":
+    main()
